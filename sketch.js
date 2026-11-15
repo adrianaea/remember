@@ -317,6 +317,7 @@ function mousePressed() {
 }
 
 function mouseReleased() {
+  if (playbackTab) return;
   if (!dragging) {
     noLoop();
     redraw();
@@ -359,28 +360,42 @@ function windowResized() {
 function drawPlayback() {
   const elapsed = max(0, millis() - playbackStartedAt);
   const index = floor(elapsed / PLAYBACK_MS);
+  const totalDuration = playbackSequence.length * PLAYBACK_MS;
 
   if (index >= playbackSequence.length) {
     finished = true;
   }
-  noStroke();
-  fill("#77796f");
-  textAlign(CENTER, TOP);
-  textSize(13);
 
-  if (finished || playbackSequence.length === 0) {
-    return;
+  if (!finished) {
+    const id = playbackSequence[index];
+    const margin = min(96, width / 4);
+    const clipWidth = max(0, min(width - margin * 2, (height * 700) / 380));
+    const clipHeight = (clipWidth * 380) / 700;
+    drawClip(
+      id,
+      (LAYOUT_WIDTH - clipWidth) / 2,
+      (LAYOUT_HEIGHT - clipHeight) / 2,
+      clipWidth,
+      clipHeight,
+    );
   }
 
-  const id = playbackSequence[index];
-  const margin = min(96, width / 4);
-  const clipWidth = max(0, min(width - margin * 2, (height * 700) / 380));
-  const clipHeight = (clipWidth * 380) / 700;
-  drawClip(
-    id,
-    (LAYOUT_WIDTH - clipWidth) / 2,
-    (LAYOUT_HEIGHT - clipHeight) / 2,
-    clipWidth,
-    clipHeight,
-  );
+  if (totalDuration === 0) return;
+
+  const progress = min(elapsed, totalDuration) / totalDuration;
+  const barWidth = max(0, min(700, width - 48));
+  const barX = (LAYOUT_WIDTH - barWidth) / 2;
+  const barY = (LAYOUT_HEIGHT + height) / 2 - 30;
+  const formatTime = (ms) => {
+    const seconds = floor(ms / 1000);
+    return `${floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  };
+
+  push();
+  noStroke();
+  fill("#77796f");
+  rect(barX, barY, barWidth, 6, 3);
+  fill("#ffffff");
+  if (progress > 0) rect(barX, barY, barWidth * progress, 6, 3);
+  pop();
 }
