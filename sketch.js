@@ -303,8 +303,14 @@ function mousePressed() {
     slots.every((v) => v !== null)
   ) {
     const url = `playback.html?sequence=${slots.join(",")}`;
-    window.open(url, "_blank", "popup,width=1000,height=700,noopener");;
+    const playbackWindow = window.open(url, "sequencePlayback", "popup,width=1000,height=700");
     noLoop();
+    if (!playbackWindow) {
+      alert("Please allow pop-ups to play your sequence.");
+      return;
+    }
+    playbackWindow.focus();
+    window.location.reload();
     return;
   }
 }
