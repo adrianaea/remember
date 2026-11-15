@@ -33,7 +33,8 @@ const clipAssets = Array.from({ length: CLIP_COUNT }, (_, i) => ({
 // SETUP
 // ==========================================
 function setup() {
-  createCanvas(windowWidth, windowHeight);
+  const canvas = createCanvas(windowWidth, windowHeight);
+  canvas.style("display", "block");
   // Helps reduce unnecessary high-resolution rendering
   pixelDensity(1);
   textFont("Arial");
