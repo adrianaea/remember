@@ -2,7 +2,8 @@
 // CONFIGURATION
 // ==========================================
 const CLIP_COUNT = 10;
-const PLAYBACK_MS = 5000; // Placeholder: each image plays for 5 seconds
+const IMAGE_PLAYBACK_MS = 5000;
+const VIDEO_PLAYBACK_MS = 10000;
 const SEQUENCE_LENGTH = 5;
 const LAYOUT_WIDTH = 960;
 const LAYOUT_HEIGHT = 720;
@@ -12,12 +13,19 @@ const LAYOUT_HEIGHT = 720;
 // ==========================================
 let clips = [];
 let chosen = [];
+let replacementQueue = [];
+let poppedCount = 0;
+let bubbleY = [];
+let bubbleVelocity = [];
+let popEffects = [];
 let slots = Array(SEQUENCE_LENGTH).fill(null);
 let dragging = null;
 let playbackSequence = null;
 let playbackStartedAt = 0;
 let finished = false;
 let playbackTab = false;
+let activeVideo = null;
+let activeVideoId = null;
 
 // ==========================================
 // CLIP ASSET REGISTRY
@@ -25,7 +33,10 @@ let playbackTab = false;
 const clipAssets = Array.from({ length: CLIP_COUNT }, (_, i) => ({
   id: i,
   name: `Clip ${String(i).padStart(2, "0")}`,
-  path: `assets/img${i}.png`,
+  // Keep the originals as source files; the UI only downloads these small previews.
+  path: `assets/thumbs/img${i}.jpg`,
+  // Set a path here when this clip has a video. Videos are only created in playback mode.
+  videoPath: null,
   image: null,
 }));
 
@@ -38,8 +49,6 @@ function setup() {
   // Helps reduce unnecessary high-resolution rendering
   pixelDensity(1);
   textFont("Arial");
-  // Load images for both composer and playback
-  loadClipAssets();
   // Determine whether this is the composer or playback window
   playbackTab = new URLSearchParams(window.location.search).has("sequence");
 
@@ -54,6 +63,7 @@ function setup() {
     playbackSequence = ids
       .filter((id) => Number.isInteger(id) && id >= 0 && id < CLIP_COUNT)
       .slice(0, SEQUENCE_LENGTH);
+    loadPlaybackImages();
     playbackStartedAt = millis();
     // Playback needs continuous drawing
     loop();
@@ -63,15 +73,16 @@ function setup() {
   // COMPOSER MODE
   // ------------------------------------------
   else {
+    loadClipAssets();
     // Randomly select 5 unique clips from the 10
-    chosen = shuffle(Array.from({ length: CLIP_COUNT }, (_, i) => i)).slice(
-      0,
-      SEQUENCE_LENGTH,
-    );
+    const shuffledIds = shuffle(Array.from({ length: CLIP_COUNT }, (_, i) => i));
+    chosen = shuffledIds.slice(0, SEQUENCE_LENGTH);
+    replacementQueue = shuffledIds.slice(SEQUENCE_LENGTH);
+    bubbleY = chosen.map((_, i) => -80 - i * 88);
+    bubbleVelocity = chosen.map(() => 0);
     // The composer does NOT need to redraw constantly.
     // It will redraw only when something changes.
-    noLoop();
-    redraw();
+    loop();
   }
 }
 
@@ -83,9 +94,6 @@ function loadClipAssets() {
     loadImage(
       asset.path,
       (image) => {
-        // Resize the source image to reduce memory usage.
-        // 640px wide is enough for the current prototype.
-        image.resize(640, 0);
         asset.image = image;
 
         // Update the screen once the image has loaded
@@ -96,6 +104,19 @@ function loadClipAssets() {
         console.warn(`Could not load clip image: ${asset.path}`);
       },
     );
+  }
+}
+
+// Playback loads only selected image previews. Video files are requested only
+// when their clip becomes active in the playback window.
+function loadPlaybackImages() {
+  for (const id of playbackSequence) {
+    const asset = clipAssets[id];
+    if (!asset || asset.videoPath || asset.image) continue;
+    loadImage(asset.path, (loaded) => {
+      asset.image = loaded;
+      redraw();
+    }, () => console.warn(`Could not load clip preview: ${asset.path}`));
   }
 }
 
@@ -126,13 +147,14 @@ function draw() {
 // DRAW COMPOSER
 // ==========================================
 function drawComposer() {
+  const bubblesMoving = animateMemoryBubbles();
   textAlign(LEFT, TOP);
 
   fill("#e9e6de");
   rect(42, 145, 876, 230, 14);
   textSize(12);
   fill("#77796f");
-  text("YOUR SEQUENCE", 60, 163);
+  text("RECOLLECTION TABLE · ARRANGE YOUR MEMORIES", 60, 163);
 
   const slotW = 158;
   const gap = 12;
@@ -171,23 +193,32 @@ function drawComposer() {
   textAlign(LEFT, TOP);
   fill("#77796f");
   textSize(12);
-  text("CLIP BANK", 42, 405);
+  text("MEMORY BUBBLES", 42, 405);
+  textAlign(RIGHT, TOP);
+  text(`${2 - poppedCount} POP${poppedCount === 1 ? "" : "S"} LEFT`, 918, 405);
 
   for (let i = 0; i < chosen.length; i++) {
     const id = chosen[i];
-    const x = 42 + i * 174;
-    const y = 430;
+    const cx = 126 + i * 174;
+    const cy = bubbleY[i] ?? 474;
     const used = slots.includes(id) || (dragging && dragging.id === id);
 
     if (used) continue;
-    drawClip(id, x, y, 160, 120);
+    drawMemoryBubble(id, cx, cy, 58);
+    noStroke();
+    fill(poppedCount < 2 ? "#252823" : "#aaa99f");
+    if (cy >= 473) rect(cx - 43, 542, 86, 28, 14);
+    fill("#ffffff");
+    textAlign(CENTER, CENTER);
+    textSize(11);
+    if (cy >= 473) text("📌 POP", cx, 556);
   }
 
   fill("#77796f");
   textSize(12);
   textAlign(LEFT, TOP);
   const count = slots.filter((v) => v !== null).length;
-  text(`${count} OF ${SEQUENCE_LENGTH} PLACED`, 42, 664);
+  text(`${count} OF ${SEQUENCE_LENGTH} PLACED · DOUBLE-CLICK A BUBBLE OR USE ITS PIN TO POP IT`, 42, 664);
 
   const ready = count === SEQUENCE_LENGTH;
   noStroke();
@@ -199,13 +230,53 @@ function drawComposer() {
   text("Play sequence  →", 841, 667);
 
   if (dragging) {
-    drawClip(
+    drawMemoryBubble(
       dragging.id,
-      mouseX - (width - LAYOUT_WIDTH) / 2 - 72,
-      mouseY - (height - LAYOUT_HEIGHT) / 2 - 48,
-      144,
-      92,
+      mouseX - (width - LAYOUT_WIDTH) / 2,
+      mouseY - (height - LAYOUT_HEIGHT) / 2,
+      58,
     );
+  }
+  drawPopEffects();
+  if (!bubblesMoving && popEffects.length === 0 && !dragging) noLoop();
+}
+
+function animateMemoryBubbles() {
+  let moving = false;
+  for (let i = 0; i < chosen.length; i++) {
+    if (slots.includes(chosen[i]) || (dragging && dragging.id === chosen[i])) continue;
+    if (bubbleY[i] < 474 || bubbleVelocity[i] !== 0) {
+      bubbleVelocity[i] += 0.48;
+      bubbleY[i] += bubbleVelocity[i];
+      if (bubbleY[i] >= 474) {
+        bubbleY[i] = 474;
+        bubbleVelocity[i] *= -0.38;
+        if (abs(bubbleVelocity[i]) < 1.1) bubbleVelocity[i] = 0;
+      }
+      moving ||= bubbleY[i] < 474 || bubbleVelocity[i] !== 0;
+    }
+  }
+  return moving;
+}
+
+function drawPopEffects() {
+  for (let i = popEffects.length - 1; i >= 0; i--) {
+    const effect = popEffects[i];
+    effect.frame++;
+    const progress = effect.frame / 24;
+    noFill();
+    stroke(255, 255 * (1 - progress));
+    strokeWeight(4 * (1 - progress) + 1);
+    ellipse(effect.x, effect.y, 116 + progress * 100);
+    noStroke();
+    for (const bit of effect.bits) {
+      bit.x += bit.vx;
+      bit.y += bit.vy;
+      bit.vy += 0.18;
+      fill(255, 255 * (1 - progress));
+      ellipse(bit.x, bit.y, bit.size * (1 - progress));
+    }
+    if (effect.frame >= 24) popEffects.splice(i, 1);
   }
 }
 
@@ -226,6 +297,49 @@ function drawClip(id, x, y, w, h) {
   stroke("#25282322");
   rect(x, y, w, h, 6);
   pop();
+}
+
+function drawMemoryBubble(id, cx, cy, radius) {
+  push();
+  const asset = clipAssets[id];
+  drawingContext.save();
+  drawingContext.beginPath();
+  drawingContext.arc(cx, cy, radius, 0, Math.PI * 2);
+  drawingContext.clip();
+  if (asset?.image) image(asset.image, cx - radius, cy - radius, radius * 2, radius * 2);
+  else {
+    noStroke();
+    fill(["#c2d4cd", "#d8c7b5", "#c6c9dc", "#d8d3ad", "#c9d2d5"][id % 5]);
+    ellipse(cx, cy, radius * 2, radius * 2);
+  }
+  drawingContext.restore();
+  noFill();
+  stroke("#ffffff");
+  strokeWeight(3);
+  ellipse(cx, cy, radius * 2 + 2, radius * 2 + 2);
+  stroke("#25282333");
+  strokeWeight(1);
+  ellipse(cx, cy, radius * 2 + 6, radius * 2 + 6);
+  pop();
+}
+
+function popMemory(index) {
+  if (poppedCount >= 2 || index < 0 || index >= chosen.length) return;
+  const oldId = chosen[index];
+  if (slots.includes(oldId) || replacementQueue.length === 0) return;
+  const cx = 126 + index * 174;
+  const cy = bubbleY[index] ?? 474;
+  const bits = Array.from({ length: 14 }, () => {
+    const angle = random(TWO_PI);
+    const speed = random(2, 7);
+    return { x: cx, y: cy, vx: cos(angle) * speed, vy: sin(angle) * speed, size: random(4, 9) };
+  });
+  popEffects.push({ x: cx, y: cy, frame: 0, bits });
+  chosen[index] = replacementQueue.shift();
+  bubbleY[index] = -70;
+  bubbleVelocity[index] = 0;
+  poppedCount++;
+  loop();
 }
 
 function drawingDashedRect(x, y, w, h, r) {
@@ -277,15 +391,28 @@ function mousePressed() {
     }
   }
 
+  // Pin button below each unplaced memory bubble.
   for (let i = 0; i < chosen.length; i++) {
     const id = chosen[i];
-    const x = 42 + i * 174;
+    const cx = 126 + i * 174;
+    const cy = bubbleY[i] ?? 474;
+    const used = slots.includes(id);
+    if (!used && cy >= 473 && pointerX >= cx - 43 && pointerX <= cx + 43 && pointerY >= 542 && pointerY <= 570) {
+      popMemory(i);
+      return;
+    }
+  }
+
+  for (let i = 0; i < chosen.length; i++) {
+    const id = chosen[i];
+    const cx = 126 + i * 174;
+    const cy = bubbleY[i] ?? 474;
+    const dx = pointerX - cx;
+    const dy = pointerY - cy;
     if (
       !slots.includes(id) &&
-      pointerX >= x &&
-      pointerX <= x + 160 &&
-      pointerY >= 430 &&
-      pointerY <= 550
+      cy >= 473 &&
+      dx * dx + dy * dy <= 58 * 58
     ) {
       dragging = {
         id: id,
@@ -316,11 +443,29 @@ function mousePressed() {
   }
 }
 
+function doubleClicked() {
+  if (playbackTab || poppedCount >= 2) return false;
+  const pointerX = mouseX - (width - LAYOUT_WIDTH) / 2;
+  const pointerY = mouseY - (height - LAYOUT_HEIGHT) / 2;
+  for (let i = 0; i < chosen.length; i++) {
+    const id = chosen[i];
+    const cx = 126 + i * 174;
+    const cy = bubbleY[i] ?? 474;
+    const dx = pointerX - cx;
+    const dy = pointerY - cy;
+    if (!slots.includes(id) && cy >= 473 && dx * dx + dy * dy <= 58 * 58) {
+      dragging = null;
+      popMemory(i);
+      return false;
+    }
+  }
+  return false;
+}
+
 function mouseReleased() {
   if (playbackTab) return;
   if (!dragging) {
-    noLoop();
-    redraw();
+    loop();
     return;
   }
   const pointerX = mouseX - (width - LAYOUT_WIDTH) / 2;
@@ -349,8 +494,7 @@ function mouseReleased() {
     slots[dragging.index] = dragging.id;
   }
   dragging = null;
-  noLoop();
-  redraw();
+  loop();
 }
 
 function windowResized() {
@@ -359,25 +503,36 @@ function windowResized() {
 
 function drawPlayback() {
   const elapsed = max(0, millis() - playbackStartedAt);
-  const index = floor(elapsed / PLAYBACK_MS);
-  const totalDuration = playbackSequence.length * PLAYBACK_MS;
+  const durations = playbackSequence.map((id) =>
+    clipAssets[id]?.videoPath ? VIDEO_PLAYBACK_MS : IMAGE_PLAYBACK_MS,
+  );
+  const totalDuration = durations.reduce((sum, duration) => sum + duration, 0);
+  let index = 0;
+  let clipStart = 0;
+  while (index < durations.length - 1 && elapsed >= clipStart + durations[index]) {
+    clipStart += durations[index];
+    index++;
+  }
 
   if (index >= playbackSequence.length) {
     finished = true;
+    stopPlaybackVideo();
   }
 
   if (!finished) {
     const id = playbackSequence[index];
+    const asset = clipAssets[id];
     const margin = min(96, width / 4);
     const clipWidth = max(0, min(width - margin * 2, (height * 700) / 380));
     const clipHeight = (clipWidth * 380) / 700;
-    drawClip(
-      id,
-      (LAYOUT_WIDTH - clipWidth) / 2,
-      (LAYOUT_HEIGHT - clipHeight) / 2,
-      clipWidth,
-      clipHeight,
-    );
+    const x = (LAYOUT_WIDTH - clipWidth) / 2;
+    const y = (LAYOUT_HEIGHT - clipHeight) / 2;
+    if (asset?.videoPath) {
+      drawPlaybackVideo(id, asset.videoPath, x, y, clipWidth, clipHeight);
+    } else {
+      stopPlaybackVideo();
+      drawClip(id, x, y, clipWidth, clipHeight);
+    }
   }
 
   if (totalDuration === 0) return;
@@ -398,4 +553,30 @@ function drawPlayback() {
   fill("#ffffff");
   if (progress > 0) rect(barX, barY, barWidth * progress, 6, 3);
   pop();
+}
+
+function drawPlaybackVideo(id, path, x, y, w, h) {
+  if (activeVideoId !== id) {
+    stopPlaybackVideo();
+    activeVideoId = id;
+    activeVideo = createVideo(path);
+    activeVideo.hide();
+    activeVideo.elt.muted = true;
+    activeVideo.elt.playsInline = true;
+    activeVideo.elt.play().catch((error) => console.warn("Video playback could not start:", error));
+  }
+  if (activeVideo?.elt?.readyState >= 2) image(activeVideo, x, y, w, h);
+  else {
+    noStroke();
+    fill("#252823");
+    rect(x, y, w, h, 6);
+  }
+}
+
+function stopPlaybackVideo() {
+  if (!activeVideo) return;
+  activeVideo.stop();
+  activeVideo.remove();
+  activeVideo = null;
+  activeVideoId = null;
 }
