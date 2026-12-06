@@ -7,6 +7,16 @@ const VIDEO_PLAYBACK_MS = 10000;
 const SEQUENCE_LENGTH = 5;
 const LAYOUT_WIDTH = 960;
 const LAYOUT_HEIGHT = 720;
+const MEMORY_EFFECTS = [
+  { name: "choppy", filter: "none" },
+  { name: "dull", filter: "saturate(35%) contrast(90%)" },
+  { name: "bright", filter: "brightness(135%)" },
+  { name: "saturated", filter: "saturate(180%)" },
+  { name: "dark", filter: "brightness(65%)" },
+  { name: "warm", filter: "sepia(40%) saturate(130%)" },
+  { name: "cool", filter: "sepia(35%) saturate(130%) hue-rotate(160deg)" },
+];
+const CHOPPY_FRAME_MS = 250;
 
 // ==========================================
 // GLOBAL STATE
@@ -26,6 +36,9 @@ let finished = false;
 let playbackTab = false;
 let activeVideo = null;
 let activeVideoId = null;
+let sequenceEffect = null;
+let heldVideoFrame = null;
+let heldVideoFrameAt = 0;
 
 // ==========================================
 // CLIP ASSET REGISTRY
@@ -33,10 +46,9 @@ let activeVideoId = null;
 const clipAssets = Array.from({ length: CLIP_COUNT }, (_, i) => ({
   id: i,
   name: `Clip ${String(i).padStart(2, "0")}`,
-  // Keep the originals as source files; the UI only downloads these small previews.
+  // Image fallback for clips that do not yet have a video.
   path: `assets/thumbs/img${i}.jpg`,
-  // Set a path here when this clip has a video. Videos are only created in playback mode.
-  videoPath: null,
+  videoPath: "assets/placeholder.mp4",
   image: null,
 }));
 
@@ -63,6 +75,7 @@ function setup() {
     playbackSequence = ids
       .filter((id) => Number.isInteger(id) && id >= 0 && id < CLIP_COUNT)
       .slice(0, SEQUENCE_LENGTH);
+    sequenceEffect = getSequenceEffect(playbackSequence);
     loadPlaybackImages();
     playbackStartedAt = millis();
     // Playback needs continuous drawing
@@ -90,7 +103,14 @@ function setup() {
 // LOAD CLIP ASSETS
 // ==========================================
 function loadClipAssets() {
+  const videoAssets = new Map();
   for (const asset of clipAssets) {
+    if (asset.videoPath) {
+      if (!videoAssets.has(asset.videoPath)) videoAssets.set(asset.videoPath, []);
+      videoAssets.get(asset.videoPath).push(asset);
+      continue;
+    }
+
     loadImage(
       asset.path,
       (image) => {
@@ -105,6 +125,53 @@ function loadClipAssets() {
       },
     );
   }
+
+  for (const [path, assets] of videoAssets) {
+    loadVideoThumbnail(path, assets);
+  }
+}
+
+function loadVideoThumbnail(path, assets) {
+  const video = document.createElement("video");
+  video.preload = "auto";
+  video.muted = true;
+  video.playsInline = true;
+
+  const releaseVideo = () => {
+    video.removeAttribute("src");
+    video.load();
+  };
+  const captureFrame = () => {
+    if (!video.videoWidth || !video.videoHeight) {
+      console.warn(`Could not capture video thumbnail: ${path}`);
+      releaseVideo();
+      return;
+    }
+    const thumbnailWidth = min(320, video.videoWidth);
+    const thumbnailHeight = max(1, round(thumbnailWidth * video.videoHeight / video.videoWidth));
+    const thumbnail = createImage(thumbnailWidth, thumbnailHeight);
+    thumbnail.drawingContext.drawImage(video, 0, 0, thumbnailWidth, thumbnailHeight);
+    for (const asset of assets) asset.image = thumbnail;
+    releaseVideo();
+    redraw();
+  };
+
+  video.addEventListener("error", () => {
+    console.warn(`Could not load video thumbnail: ${path}`, video.error);
+    releaseVideo();
+  }, { once: true });
+  video.addEventListener("loadedmetadata", () => {
+    // Seek to a consistent frame without playing the clip.
+    const previewTime = Number.isFinite(video.duration) ? min(1, video.duration / 2) : 0;
+    if (previewTime > 0) {
+      video.addEventListener("seeked", captureFrame, { once: true });
+      video.currentTime = previewTime;
+    } else {
+      video.addEventListener("loadeddata", captureFrame, { once: true });
+    }
+  }, { once: true });
+  video.src = path;
+  video.load();
 }
 
 // Playback loads only selected image previews. Video files are requested only
@@ -211,7 +278,7 @@ function drawComposer() {
     fill("#ffffff");
     textAlign(CENTER, CENTER);
     textSize(11);
-    if (cy >= 473) text("📌 POP", cx, 556);
+    if (cy >= 473) text("📌", cx, 556);
   }
 
   fill("#77796f");
@@ -501,6 +568,14 @@ function windowResized() {
   resizeCanvas(windowWidth, windowHeight);
 }
 
+function getSequenceEffect(sequence) {
+  const effectIndex = sequence.reduce(
+    (hash, id) => (hash * 31 + id + 1) % MEMORY_EFFECTS.length,
+    0,
+  );
+  return MEMORY_EFFECTS[effectIndex];
+}
+
 function drawPlayback() {
   const elapsed = max(0, millis() - playbackStartedAt);
   const durations = playbackSequence.map((id) =>
@@ -527,12 +602,15 @@ function drawPlayback() {
     const clipHeight = (clipWidth * 380) / 700;
     const x = (LAYOUT_WIDTH - clipWidth) / 2;
     const y = (LAYOUT_HEIGHT - clipHeight) / 2;
+    drawingContext.save();
+    drawingContext.filter = sequenceEffect.filter;
     if (asset?.videoPath) {
       drawPlaybackVideo(id, asset.videoPath, x, y, clipWidth, clipHeight);
     } else {
       stopPlaybackVideo();
       drawClip(id, x, y, clipWidth, clipHeight);
     }
+    drawingContext.restore();
   }
 
   if (totalDuration === 0) return;
@@ -565,7 +643,22 @@ function drawPlaybackVideo(id, path, x, y, w, h) {
     activeVideo.elt.playsInline = true;
     activeVideo.elt.play().catch((error) => console.warn("Video playback could not start:", error));
   }
-  if (activeVideo?.elt?.readyState >= 2) image(activeVideo, x, y, w, h);
+  if (activeVideo?.elt?.readyState >= 2) {
+    if (sequenceEffect.name === "choppy") {
+      const now = millis();
+      if (!heldVideoFrame) {
+        heldVideoFrame = createImage(activeVideo.elt.videoWidth, activeVideo.elt.videoHeight);
+        heldVideoFrameAt = now - CHOPPY_FRAME_MS;
+      }
+      if (now - heldVideoFrameAt >= CHOPPY_FRAME_MS) {
+        heldVideoFrame.drawingContext.drawImage(activeVideo.elt, 0, 0);
+        heldVideoFrameAt = now;
+      }
+      image(heldVideoFrame, x, y, w, h);
+    } else {
+      image(activeVideo, x, y, w, h);
+    }
+  }
   else {
     noStroke();
     fill("#252823");
@@ -579,4 +672,5 @@ function stopPlaybackVideo() {
   activeVideo.remove();
   activeVideo = null;
   activeVideoId = null;
+  heldVideoFrame = null;
 }
