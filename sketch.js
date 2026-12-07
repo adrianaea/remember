@@ -21,16 +21,18 @@ const SEQUENCE_MUSIC_PATHS = [
 ];
 const MEMORY_EFFECTS = [
   { name: "choppy" },
-  { name: "dull", overlay: [128, 128, 128, 135] },
-  { name: "bright", overlay: [255, 255, 255, 95] },
+  { name: "dull", overlay: [128, 128, 128, 155] }, //original: 135
+  { name: "bright", overlay: [255, 255, 255, 130] }, //original: 95
   { name: "saturated" },
   { name: "dark", overlay: [0, 0, 0, 115] },
-  { name: "warm", overlay: [255, 125, 35, 80] },
-  { name: "cool", overlay: [35, 105, 255, 55] },
+  { name: "warm", overlay: [255, 125, 35, 120] }, //original: 80
+  { name: "cool", overlay: [35, 105, 255, 100] }, //original: 55
   { name: "blur" },
   { name: "vignette" },
 ];
 const CHOPPY_FRAME_MS = 250;
+const MIC_QUIET_LEVEL = 0.015;
+const MIC_LOUD_LEVEL = 0.18;
 const CLIP_PLACEHOLDER_COLORS = [
   "#c2d4cd",
   "#d8c7b5",
@@ -70,6 +72,14 @@ let heldVideoFrameAt = 0;
 let saturatedFrame = null;
 let blurredFrame = null;
 let blurBuffer = null;
+let microphoneState = "idle";
+let microphoneStream = null;
+let microphoneContext = null;
+let microphoneAnalyser = null;
+let microphoneSamples = null;
+let microphoneLevel = 0;
+let microphoneUpdatedAt = 0;
+let microphonePageClosed = false;
 
 // ==========================================
 // CLIP ASSET REGISTRY
@@ -122,6 +132,7 @@ function setup() {
       .slice(0, SEQUENCE_LENGTH);
     sequenceEffect = getSequenceEffect(playbackSequence);
     loadPlaybackImages();
+    startMicrophone();
     clipStartedAt = millis();
     // Playback needs continuous drawing
     loop();
@@ -218,7 +229,11 @@ function setupMusic() {
       handleSequencePageHide();
     });
     updateSequenceMusicMute();
-    if (sharedMusic && isReload) {
+    if (microphoneState === "pending") {
+      music.pause();
+      musicState = "paused";
+      if (sharedMusic && isReload) music.currentTime = 0;
+    } else if (sharedMusic && isReload) {
       music.currentTime = 0;
       startMusic();
     } else if (sharedMusic) {
@@ -254,6 +269,7 @@ function startMusic() {
 function retrySequenceMusic() {
   if (
     !playbackTab ||
+    microphoneState === "pending" ||
     !music ||
     ["pending", "ended", "stopped"].includes(musicState) ||
     (musicState === "playing" && !music.paused)
@@ -356,6 +372,110 @@ function handleSequencePageHide() {
 
 function updateSequenceMusicMute() {
   if (music) music.muted = document.hidden || !document.hasFocus();
+}
+
+// ==========================================
+// MICROPHONE INPUT
+// ==========================================
+async function startMicrophone() {
+  microphoneState = "pending";
+  window.addEventListener("pagehide", () => {
+    microphonePageClosed = true;
+    stopMicrophone();
+  }, { once: true });
+
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Microphone access requires a secure connection and a supported browser.");
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (microphonePageClosed) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    microphoneStream = stream;
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) throw new Error("Audio analysis is not supported in this browser.");
+    microphoneContext = new AudioContext();
+    microphoneAnalyser = microphoneContext.createAnalyser();
+    microphoneAnalyser.fftSize = 1024;
+    microphoneSamples = new Float32Array(microphoneAnalyser.fftSize);
+    microphoneContext.createMediaStreamSource(stream).connect(microphoneAnalyser);
+    stream.getAudioTracks().forEach((track) => {
+      track.addEventListener("ended", () => {
+        console.warn("Microphone input ended; using the normal sequence effect.");
+        stopMicrophone();
+        microphoneState = "unavailable";
+      }, { once: true });
+    });
+    microphoneState = "ready";
+    resumeMicrophone();
+  } catch (error) {
+    if (microphonePageClosed) return;
+    console.warn("Microphone unavailable; using the normal sequence effect:", error);
+    stopMicrophone();
+    microphoneState = "unavailable";
+  }
+  startMusic();
+}
+
+function resumeMicrophone() {
+  if (microphoneContext?.state === "suspended") {
+    microphoneContext.resume().catch((error) => {
+      console.warn("Could not start microphone analysis:", error);
+    });
+  }
+}
+
+function stopMicrophone() {
+  if (microphoneStream) microphoneStream.getTracks().forEach((track) => track.stop());
+  if (microphoneContext && microphoneContext.state !== "closed") {
+    microphoneContext.close().catch((error) => {
+      console.warn("Could not close microphone analysis:", error);
+    });
+  }
+  microphoneStream = null;
+  microphoneContext = null;
+  microphoneAnalyser = null;
+  microphoneSamples = null;
+  microphoneLevel = 0;
+  microphoneUpdatedAt = 0;
+  microphoneState = "stopped";
+}
+
+function getEffectStrength() {
+  if (microphoneState !== "ready" || microphoneContext.state !== "running") return 1;
+  microphoneAnalyser.getFloatTimeDomainData(microphoneSamples);
+  let sum = 0;
+  for (const sample of microphoneSamples) sum += sample * sample;
+  const level = Math.sqrt(sum / microphoneSamples.length);
+  const target = Math.max(0, Math.min(1,
+    (level - MIC_QUIET_LEVEL) / (MIC_LOUD_LEVEL - MIC_QUIET_LEVEL),
+  ));
+  const now = millis();
+  const elapsed = microphoneUpdatedAt ? Math.min(now - microphoneUpdatedAt, 1000) : 0;
+  microphoneUpdatedAt = now;
+  const smoothing = target > microphoneLevel ? 120 : 450;
+  microphoneLevel += (target - microphoneLevel) * (1 - Math.exp(-elapsed / smoothing));
+  return 1 - microphoneLevel;
+}
+
+function drawMicrophoneStatus() {
+  if (microphoneState !== "unavailable" &&
+      !(microphoneState === "ready" && microphoneContext.state !== "running")) return;
+  push();
+  noStroke();
+  fill("#ffffff");
+  textAlign(CENTER, CENTER);
+  textSize(12);
+  text(
+    microphoneState === "unavailable"
+      ? "MICROPHONE UNAVAILABLE · USING NORMAL EFFECT"
+      : "CLICK OR PRESS A KEY TO ENABLE MICROPHONE",
+    LAYOUT_WIDTH / 2,
+    (LAYOUT_HEIGHT + height) / 2 - 75,
+  );
+  pop();
 }
 
 // ==========================================
@@ -509,20 +629,27 @@ function draw() {
   // ------------------------------------------
   if (playbackTab) {
     background("#000000");
-    if (!sequencePlaybackStarted && (musicState === "idle" || musicState === "pending")) {
+    if (!sequencePlaybackStarted &&
+        (microphoneState === "pending" || musicState === "idle" || musicState === "pending")) {
       clipStartedAt = millis();
       push();
       fill("#ffffff");
       noStroke();
       textAlign(CENTER, CENTER);
       textSize(16);
-      text("Loading music...", LAYOUT_WIDTH / 2, LAYOUT_HEIGHT / 2);
+      text(
+        microphoneState === "pending" ? "Waiting for microphone permission..." : "Loading music...",
+        LAYOUT_WIDTH / 2,
+        LAYOUT_HEIGHT / 2,
+      );
       pop();
       return;
     }
+    if (!sequencePlaybackStarted) clipStartedAt = millis();
     sequencePlaybackStarted = true;
     drawPlayback();
     drawMusicStatus();
+    drawMicrophoneStatus();
     return;
   }
 
@@ -797,7 +924,10 @@ function isInsideBubble(pointerX, pointerY, cx, cy) {
 // MOUSE AND KEYBOARD INTERACTION
 // ==========================================
 function mousePressed() {
-  if (playbackTab) retrySequenceMusic();
+  if (playbackTab) {
+    retrySequenceMusic();
+    resumeMicrophone();
+  }
   else startMusic();
   if (playbackTab) {
     if (typeof handleEffectPreviewClick === "function") handleEffectPreviewClick();
@@ -882,7 +1012,10 @@ function mousePressed() {
 }
 
 function keyPressed() {
-  if (playbackTab) retrySequenceMusic();
+  if (playbackTab) {
+    retrySequenceMusic();
+    resumeMicrophone();
+  }
   else startMusic();
 }
 
@@ -992,6 +1125,7 @@ function drawPlayback() {
   }
 
   finished = playbackIndex >= playbackSequence.length;
+  if (finished && microphoneState === "ready") stopMicrophone();
   if (!finished) {
     const id = playbackSequence[playbackIndex];
     const asset = clipAssets[id];
@@ -1001,8 +1135,9 @@ function drawPlayback() {
     const x = (LAYOUT_WIDTH - clipWidth) / 2;
     const y = (LAYOUT_HEIGHT - clipHeight) / 2;
     const effect = getActiveEffect();
+    const strength = getEffectStrength();
     if (asset?.videoPath) {
-      drawPlaybackVideo(id, asset.videoPath, x, y, clipWidth, clipHeight);
+      drawPlaybackVideo(id, asset.videoPath, x, y, clipWidth, clipHeight, effect, strength);
     } else {
       stopPlaybackVideo();
       if (effect.name === "saturated" && asset?.image) {
@@ -1028,15 +1163,21 @@ function drawPlayback() {
       } else {
         drawClip(id, x, y, clipWidth, clipHeight);
       }
+      if ((effect.name === "saturated" || effect.name === "blur") && asset?.image && strength < 1) {
+        drawingContext.save();
+        drawingContext.globalAlpha *= 1 - strength;
+        image(asset.image, x, y, clipWidth, clipHeight);
+        drawingContext.restore();
+      }
     }
     if (effect.overlay) {
       push();
       noStroke();
-      fill(...effect.overlay);
+      fill(...effect.overlay.slice(0, 3), effect.overlay[3] * strength);
       rect(x, y, clipWidth, clipHeight);
       pop();
     }
-    if (effect.name === "vignette") drawVignette(x, y, clipWidth, clipHeight);
+    if (effect.name === "vignette") drawVignette(x, y, clipWidth, clipHeight, strength);
   }
 
   if (playbackSequence.length === 0) return;
@@ -1090,7 +1231,7 @@ function drawPlayback() {
 // ==========================================
 // VIDEO PLAYBACK
 // ==========================================
-function drawPlaybackVideo(id, path, x, y, w, h) {
+function drawPlaybackVideo(id, path, x, y, w, h, effect, strength) {
   if (activeVideoId !== id) {
     stopPlaybackVideo();
     activeVideoId = id;
@@ -1117,7 +1258,7 @@ function drawPlaybackVideo(id, path, x, y, w, h) {
     });
   }
   if (activeVideo?.elt?.readyState >= 2) {
-    if (getActiveEffect().name === "choppy") {
+    if (effect.name === "choppy") {
       const now = millis();
       if (!heldVideoFrame) {
         heldVideoFrame = createImage(
@@ -1131,7 +1272,7 @@ function drawPlaybackVideo(id, path, x, y, w, h) {
         heldVideoFrameAt = now;
       }
       image(heldVideoFrame, x, y, w, h);
-    } else if (getActiveEffect().name === "saturated") {
+    } else if (effect.name === "saturated") {
       drawSaturatedFrame(
         activeVideo.elt,
         activeVideo.elt.videoWidth,
@@ -1141,7 +1282,7 @@ function drawPlaybackVideo(id, path, x, y, w, h) {
         w,
         h,
       );
-    } else if (getActiveEffect().name === "blur") {
+    } else if (effect.name === "blur") {
       drawBlurredFrame(
         activeVideo.elt,
         activeVideo.elt.videoWidth,
@@ -1153,6 +1294,12 @@ function drawPlaybackVideo(id, path, x, y, w, h) {
       );
     } else {
       image(activeVideo, x, y, w, h);
+    }
+    if (["choppy", "saturated", "blur"].includes(effect.name) && strength < 1) {
+      drawingContext.save();
+      drawingContext.globalAlpha *= 1 - strength;
+      image(activeVideo, x, y, w, h);
+      drawingContext.restore();
     }
   } else {
     noStroke();
@@ -1261,9 +1408,10 @@ function blurPixels(pixels, buffer, frameWidth, frameHeight, radius) {
   }
 }
 
-function drawVignette(x, y, w, h) {
+function drawVignette(x, y, w, h, strength) {
   if (w <= 0 || h <= 0) return;
   drawingContext.save();
+  drawingContext.globalAlpha *= strength;
   drawingContext.translate(x + w / 2, y + h / 2);
   drawingContext.scale(w / 2, h / 2);
   const gradient = drawingContext.createRadialGradient(0, 0, 0, 0, 0, 1.42);
@@ -1288,7 +1436,8 @@ function stopPlaybackVideo() {
   heldVideoFrame = null;
 }
 
-/* Commented out to disable the preview effect controls.
+/*
+// Commented out to disable the preview effect controls.
 // ==========================================
 // EFFECT PREVIEW CONTROLS
 // ==========================================
