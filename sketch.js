@@ -5,6 +5,11 @@ const IMAGE_PLAYBACK_MS = 5000;
 const SEQUENCE_LENGTH = 5;
 const LAYOUT_WIDTH = 960;
 const LAYOUT_HEIGHT = 720;
+const SLOT_START_X = 60;
+const SLOT_WIDTH = 158;
+const SLOT_GAP = 12;
+const SLOT_HIT_Y = 194;
+const BUBBLE_HIT_RADIUS = 58;
 const PIN_X = 480;
 const PIN_Y = 600;
 const PIN_RADIUS = 24;
@@ -26,11 +31,17 @@ const MEMORY_EFFECTS = [
   { name: "vignette" },
 ];
 const CHOPPY_FRAME_MS = 250;
+const CLIP_PLACEHOLDER_COLORS = [
+  "#c2d4cd",
+  "#d8c7b5",
+  "#c6c9dc",
+  "#d8d3ad",
+  "#c9d2d5",
+];
 
 // ==========================================
 // GLOBAL STATE
 // ==========================================
-let clips = [];
 let chosen = [];
 let replacementQueue = [];
 let poppedCount = 0;
@@ -54,7 +65,6 @@ let musicAttempt = 0;
 let activeVideo = null;
 let activeVideoId = null;
 let sequenceEffect = null;
-let previewEffect = null;
 let heldVideoFrame = null;
 let heldVideoFrameAt = 0;
 let saturatedFrame = null;
@@ -81,8 +91,6 @@ const videoPaths = [
 ];
 const CLIP_COUNT = videoPaths.length;
 const clipAssets = videoPaths.map((videoPath, i) => ({
-  id: i,
-  name: `Clip ${String(i).padStart(2, "0")}`,
   // Image fallback for clips that do not yet have a video.
   path: `assets/thumbs/img${i}.jpg`,
   videoPath,
@@ -119,15 +127,15 @@ function setup() {
     loop();
   }
 
-  // ------------------------------------------
-  // COMPOSER MODE
-  // ------------------------------------------
   else {
     resetComposer();
   }
   setupMusic();
 }
 
+// ==========================================
+// RESET COMPOSER
+// ==========================================
 function resetComposer() {
   const shuffledIds = shuffle(Array.from({ length: CLIP_COUNT }, (_, i) => i));
   chosen = shuffledIds.slice(0, SEQUENCE_LENGTH);
@@ -143,6 +151,9 @@ function resetComposer() {
   loop();
 }
 
+// ==========================================
+// MUSIC SETUP AND CONTROL
+// ==========================================
 function setupMusic() {
   let sharedMusic = null;
   const isReload =
@@ -268,6 +279,9 @@ function setSequenceMusicVolume(audio, path) {
   if (path === "assets/memoryhall.wav") audio.volume = MEMORYHALL_VOLUME;
 }
 
+// ==========================================
+// SEQUENCE MUSIC LIFECYCLE
+// ==========================================
 function startSequenceMusic() {
   musicAttempt++;
   music.pause();
@@ -344,6 +358,9 @@ function updateSequenceMusicMute() {
   if (music) music.muted = document.hidden || !document.hasFocus();
 }
 
+// ==========================================
+// MUSIC STATUS MESSAGE
+// ==========================================
 function drawMusicStatus() {
   const pausedPlayback = playbackTab && musicState === "playing" && music.paused && !music.ended;
   if (musicState !== "blocked" && musicState !== "error" && !pausedPlayback) return;
@@ -399,6 +416,9 @@ function loadClipAssets(ids) {
   }
 }
 
+// ==========================================
+// VIDEO THUMBNAILS
+// ==========================================
 function loadVideoThumbnail(path, assets) {
   const video = document.createElement("video");
   video.preload = "auto";
@@ -461,8 +481,9 @@ function loadVideoThumbnail(path, assets) {
   video.load();
 }
 
-// Playback loads only selected image previews. Video files are requested only
-// when their clip becomes active in the playback window.
+// ==========================================
+// PLAYBACK IMAGE FALLBACK
+// ==========================================
 function loadPlaybackImages() {
   for (const id of playbackSequence) {
     const asset = clipAssets[id];
@@ -505,10 +526,6 @@ function draw() {
     return;
   }
 
-  // ------------------------------------------
-  // COMPOSER MODE
-  // ------------------------------------------
-  // The composer normally runs with noLoop().
   // It only redraws when the interface changes.
   background("#f7f5f0");
   drawComposer();
@@ -528,17 +545,14 @@ function drawComposer() {
   fill("#77796f");
   text("RECOLLECTION TABLE · ARRANGE YOUR MEMORIES", 60, 133);
 
-  const slotW = 158;
-  const gap = 12;
-  const startX = 60;
   const slotY = 164;
 
   for (let i = 0; i < SEQUENCE_LENGTH; i++) {
-    const x = startX + i * (slotW + gap);
+    const x = slotX(i);
     fill("#f7f5f0");
     stroke("#d3d0c7");
     strokeWeight(1);
-    rect(x, slotY, slotW, 148, 9);
+    rect(x, slotY, SLOT_WIDTH, 148, 9);
     noStroke();
     fill("#99998f");
     textAlign(LEFT, TOP);
@@ -549,16 +563,16 @@ function drawComposer() {
       slots[i] !== null &&
       !(dragging && dragging.source === "slot" && dragging.index === i)
     ) {
-      drawClip(slots[i], x + 7, slotY + 28, slotW - 14, 92);
+      drawClip(slots[i], x + 7, slotY + 28, SLOT_WIDTH - 14, 92);
     } else {
       noFill();
       stroke("#c7c4bb");
-      drawingDashedRect(x + 9, slotY + 31, slotW - 18, 106, 6);
+      drawingDashedRect(x + 9, slotY + 31, SLOT_WIDTH - 18, 106, 6);
       noStroke();
       fill("#aaa99f");
       textAlign(CENTER, CENTER);
       textSize(12);
-      text("Drop a clip here", x + slotW / 2, slotY + 83);
+      text("Drop a clip here", x + SLOT_WIDTH / 2, slotY + 83);
     }
   }
 
@@ -611,6 +625,9 @@ function drawComposer() {
   if (!bubblesMoving && popEffects.length === 0 && !dragging && !pinDragging) noLoop();
 }
 
+// ==========================================
+// PIN AND BUBBLE ANIMATION
+// ==========================================
 function drawPopPin() {
   const x = pinDragging ? mouseX - (width - LAYOUT_WIDTH) / 2 : PIN_X;
   const y = pinDragging ? mouseY - (height - LAYOUT_HEIGHT) / 2 : PIN_Y;
@@ -677,7 +694,7 @@ function drawClip(id, x, y, w, h) {
     image(asset.image, x, y, w, h);
   } else {
     noStroke();
-    fill(["#c2d4cd", "#d8c7b5", "#c6c9dc", "#d8d3ad", "#c9d2d5"][id % 5]);
+    fill(CLIP_PLACEHOLDER_COLORS[id % CLIP_PLACEHOLDER_COLORS.length]);
     rect(x, y, w, h, 6);
   }
   noFill();
@@ -686,6 +703,9 @@ function drawClip(id, x, y, w, h) {
   pop();
 }
 
+// ==========================================
+// MEMORY BUBBLES
+// ==========================================
 function drawMemoryBubble(id, cx, cy, radius) {
   push();
   const asset = clipAssets[id];
@@ -697,7 +717,7 @@ function drawMemoryBubble(id, cx, cy, radius) {
     image(asset.image, cx - radius, cy - radius, radius * 2, radius * 2);
   else {
     noStroke();
-    fill(["#c2d4cd", "#d8c7b5", "#c6c9dc", "#d8d3ad", "#c9d2d5"][id % 5]);
+    fill(CLIP_PLACEHOLDER_COLORS[id % CLIP_PLACEHOLDER_COLORS.length]);
     ellipse(cx, cy, radius * 2, radius * 2);
   }
   drawingContext.restore();
@@ -711,6 +731,9 @@ function drawMemoryBubble(id, cx, cy, radius) {
   pop();
 }
 
+// ==========================================
+// POP AND REPLACE MEMORY
+// ==========================================
 function popMemory(index) {
   if (poppedCount >= 2 || index < 0 || index >= chosen.length) return;
   const oldId = chosen[index];
@@ -737,6 +760,9 @@ function popMemory(index) {
   loop();
 }
 
+// ==========================================
+// DRAWING AND HIT-TEST HELPERS
+// ==========================================
 function drawingDashedRect(x, y, w, h, r) {
   drawingDashLine(x + r, y, x + w - r, y);
   drawingDashLine(x + w, y + r, x + w, y + h - r);
@@ -757,42 +783,38 @@ function drawingDashLine(x1, y1, x2, y2) {
   }
 }
 
+function slotX(index) {
+  return SLOT_START_X + index * (SLOT_WIDTH + SLOT_GAP);
+}
+
+function isInsideBubble(pointerX, pointerY, cx, cy) {
+  const dx = pointerX - cx;
+  const dy = pointerY - cy;
+  return dx * dx + dy * dy <= BUBBLE_HIT_RADIUS * BUBBLE_HIT_RADIUS;
+}
+
+// ==========================================
+// MOUSE AND KEYBOARD INTERACTION
+// ==========================================
 function mousePressed() {
   if (playbackTab) retrySequenceMusic();
   else startMusic();
   if (playbackTab) {
-    const pointerX = mouseX - (width - LAYOUT_WIDTH) / 2;
-    const pointerY = mouseY - (height - LAYOUT_HEIGHT) / 2;
-    for (const button of getEffectButtons()) {
-      if (
-        pointerX >= button.x &&
-        pointerX <= button.x + button.w &&
-        pointerY >= button.y &&
-        pointerY <= button.y + button.h
-      ) {
-        previewEffect = button.effect;
-        heldVideoFrame = null;
-        break;
-      }
-    }
+    if (typeof handleEffectPreviewClick === "function") handleEffectPreviewClick();
     return;
   }
   loop();
 
   const pointerX = mouseX - (width - LAYOUT_WIDTH) / 2;
   const pointerY = mouseY - (height - LAYOUT_HEIGHT) / 2;
-  const slotW = 158;
-  const gap = 12;
-  const slotY = 194;
-
   for (let i = 0; i < SEQUENCE_LENGTH; i++) {
-    const x = 60 + i * (slotW + gap);
+    const x = slotX(i);
     if (
       slots[i] !== null &&
       pointerX >= x &&
-      pointerX <= x + slotW &&
-      pointerY >= slotY &&
-      pointerY <= slotY + 148
+      pointerX <= x + SLOT_WIDTH &&
+      pointerY >= SLOT_HIT_Y &&
+      pointerY <= SLOT_HIT_Y + 148
     ) {
       dragging = {
         id: slots[i],
@@ -815,9 +837,7 @@ function mousePressed() {
     const id = chosen[i];
     const cx = 126 + i * 174;
     const cy = bubbleY[i] ?? 474;
-    const dx = pointerX - cx;
-    const dy = pointerY - cy;
-    if (!slots.includes(id) && cy >= 473 && dx * dx + dy * dy <= 58 * 58) {
+    if (!slots.includes(id) && cy >= 473 && isInsideBubble(pointerX, pointerY, cx, cy)) {
       dragging = {
         id: id,
         source: "tray",
@@ -874,9 +894,7 @@ function doubleClicked() {
     const id = chosen[i];
     const cx = 126 + i * 174;
     const cy = bubbleY[i] ?? 474;
-    const dx = pointerX - cx;
-    const dy = pointerY - cy;
-    if (!slots.includes(id) && cy >= 473 && dx * dx + dy * dy <= 58 * 58) {
+    if (!slots.includes(id) && cy >= 473 && isInsideBubble(pointerX, pointerY, cx, cy)) {
       dragging = null;
       popMemory(i);
       return false;
@@ -892,9 +910,9 @@ function mouseReleased() {
     const pointerX = mouseX - (width - LAYOUT_WIDTH) / 2;
     const pointerY = mouseY - (height - LAYOUT_HEIGHT) / 2;
     for (let i = 0; i < chosen.length; i++) {
-      const dx = pointerX - (126 + i * 174);
-      const dy = pointerY - (bubbleY[i] ?? 474);
-      if (!slots.includes(chosen[i]) && bubbleY[i] >= 473 && dx * dx + dy * dy <= 58 * 58) {
+      const cx = 126 + i * 174;
+      const cy = bubbleY[i] ?? 474;
+      if (!slots.includes(chosen[i]) && bubbleY[i] >= 473 && isInsideBubble(pointerX, pointerY, cx, cy)) {
         popMemory(i);
         break;
       }
@@ -908,17 +926,13 @@ function mouseReleased() {
   }
   const pointerX = mouseX - (width - LAYOUT_WIDTH) / 2;
   const pointerY = mouseY - (height - LAYOUT_HEIGHT) / 2;
-  const slotW = 158;
-  const gap = 12;
-  const slotY = 194;
-
-  const index = floor((pointerX - 60) / (slotW + gap));
+  const index = floor((pointerX - SLOT_START_X) / (SLOT_WIDTH + SLOT_GAP));
   const inTarget =
     index >= 0 &&
     index < SEQUENCE_LENGTH &&
-    pointerX <= 60 + index * (slotW + gap) + slotW &&
-    pointerY >= slotY &&
-    pointerY <= slotY + 148;
+    pointerX <= slotX(index) + SLOT_WIDTH &&
+    pointerY >= SLOT_HIT_Y &&
+    pointerY <= SLOT_HIT_Y + 148;
 
   if (inTarget) {
     const displaced = slots[index];
@@ -935,10 +949,16 @@ function mouseReleased() {
   loop();
 }
 
+// ==========================================
+// WINDOW RESIZING
+// ==========================================
 function windowResized() {
   resizeCanvas(windowWidth, windowHeight);
 }
 
+// ==========================================
+// SEQUENCE EFFECT SELECTION
+// ==========================================
 function getSequenceEffect(sequence) {
   const effectIndex = sequence.reduce(
     (hash, id) => (hash * 31 + id + 1) % MEMORY_EFFECTS.length,
@@ -947,50 +967,15 @@ function getSequenceEffect(sequence) {
   return MEMORY_EFFECTS[effectIndex];
 }
 
-function getEffectButtons() {
-  const gap = 8;
-  const columns = 5;
-  const buttonWidth = max(
-    0,
-    min(100, (width - 48 - gap * (columns - 1)) / columns),
-  );
-  const startX =
-    (LAYOUT_WIDTH - (buttonWidth * columns + gap * (columns - 1))) / 2;
-  const startY = (LAYOUT_HEIGHT - height) / 2 + 40;
-  return [null, ...MEMORY_EFFECTS].map((effect, index) => ({
-    effect,
-    x: startX + (index % columns) * (buttonWidth + gap),
-    y: startY + floor(index / columns) * 32,
-    w: buttonWidth,
-    h: 26,
-  }));
+function getActiveEffect() {
+  return typeof getPreviewEffect === "function"
+    ? getPreviewEffect()
+    : sequenceEffect;
 }
 
-function drawEffectButtons() {
-  push();
-  noStroke();
-  textAlign(CENTER, CENTER);
-  textSize(11);
-  fill("#ffffff");
-  text(
-    `PREVIEW EFFECTS · AUTO: ${sequenceEffect.name.toUpperCase()}`,
-    LAYOUT_WIDTH / 2,
-    (LAYOUT_HEIGHT - height) / 2 + 22,
-  );
-  for (const button of getEffectButtons()) {
-    const selected = previewEffect === button.effect;
-    fill(selected ? "#f7f5f0" : "#444640");
-    rect(button.x, button.y, button.w, button.h, 6);
-    fill(selected ? "#252823" : "#ffffff");
-    text(
-      button.effect ? button.effect.name.toUpperCase() : "AUTO",
-      button.x + button.w / 2,
-      button.y + button.h / 2,
-    );
-  }
-  pop();
-}
-
+// ==========================================
+// SEQUENCE PLAYBACK
+// ==========================================
 function drawPlayback() {
   if (!finished && playbackIndex < playbackSequence.length) {
     const id = playbackSequence[playbackIndex];
@@ -1015,7 +1000,7 @@ function drawPlayback() {
     const clipHeight = (clipWidth * 380) / 700;
     const x = (LAYOUT_WIDTH - clipWidth) / 2;
     const y = (LAYOUT_HEIGHT - clipHeight) / 2;
-    const effect = previewEffect || sequenceEffect;
+    const effect = getActiveEffect();
     if (asset?.videoPath) {
       drawPlaybackVideo(id, asset.videoPath, x, y, clipWidth, clipHeight);
     } else {
@@ -1099,9 +1084,12 @@ function drawPlayback() {
   fill("#ffffff");
   if (progress > 0) rect(barX, barY, barWidth * progress, 6, 3);
   pop();
-  drawEffectButtons();
+  if (typeof drawEffectButtons === "function") drawEffectButtons();
 }
 
+// ==========================================
+// VIDEO PLAYBACK
+// ==========================================
 function drawPlaybackVideo(id, path, x, y, w, h) {
   if (activeVideoId !== id) {
     stopPlaybackVideo();
@@ -1129,7 +1117,7 @@ function drawPlaybackVideo(id, path, x, y, w, h) {
     });
   }
   if (activeVideo?.elt?.readyState >= 2) {
-    if ((previewEffect || sequenceEffect).name === "choppy") {
+    if (getActiveEffect().name === "choppy") {
       const now = millis();
       if (!heldVideoFrame) {
         heldVideoFrame = createImage(
@@ -1143,7 +1131,7 @@ function drawPlaybackVideo(id, path, x, y, w, h) {
         heldVideoFrameAt = now;
       }
       image(heldVideoFrame, x, y, w, h);
-    } else if ((previewEffect || sequenceEffect).name === "saturated") {
+    } else if (getActiveEffect().name === "saturated") {
       drawSaturatedFrame(
         activeVideo.elt,
         activeVideo.elt.videoWidth,
@@ -1153,7 +1141,7 @@ function drawPlaybackVideo(id, path, x, y, w, h) {
         w,
         h,
       );
-    } else if ((previewEffect || sequenceEffect).name === "blur") {
+    } else if (getActiveEffect().name === "blur") {
       drawBlurredFrame(
         activeVideo.elt,
         activeVideo.elt.videoWidth,
@@ -1173,6 +1161,9 @@ function drawPlaybackVideo(id, path, x, y, w, h) {
   }
 }
 
+// ==========================================
+// VIDEO EFFECTS
+// ==========================================
 function drawSaturatedFrame(source, sourceWidth, sourceHeight, x, y, w, h) {
   const frameWidth = min(640, sourceWidth);
   const frameHeight = max(1, round((frameWidth * sourceHeight) / sourceWidth));
@@ -1285,6 +1276,9 @@ function drawVignette(x, y, w, h) {
   drawingContext.restore();
 }
 
+// ==========================================
+// STOP PLAYBACK VIDEO
+// ==========================================
 function stopPlaybackVideo() {
   if (!activeVideo) return;
   activeVideo.stop();
@@ -1293,3 +1287,75 @@ function stopPlaybackVideo() {
   activeVideoId = null;
   heldVideoFrame = null;
 }
+
+/* Commented out to disable the preview effect controls.
+// ==========================================
+// EFFECT PREVIEW CONTROLS
+// ==========================================
+let previewEffect = null;
+
+function getPreviewEffect() {
+  return previewEffect || sequenceEffect;
+}
+
+function handleEffectPreviewClick() {
+  const pointerX = mouseX - (width - LAYOUT_WIDTH) / 2;
+  const pointerY = mouseY - (height - LAYOUT_HEIGHT) / 2;
+  for (const button of getEffectButtons()) {
+    if (
+      pointerX >= button.x &&
+      pointerX <= button.x + button.w &&
+      pointerY >= button.y &&
+      pointerY <= button.y + button.h
+    ) {
+      previewEffect = button.effect;
+      heldVideoFrame = null;
+      break;
+    }
+  }
+}
+
+function getEffectButtons() {
+  const gap = 8;
+  const columns = 5;
+  const buttonWidth = max(
+    0,
+    min(100, (width - 48 - gap * (columns - 1)) / columns),
+  );
+  const startX =
+    (LAYOUT_WIDTH - (buttonWidth * columns + gap * (columns - 1))) / 2;
+  const startY = (LAYOUT_HEIGHT - height) / 2 + 40;
+  return [null, ...MEMORY_EFFECTS].map((effect, index) => ({
+    effect,
+    x: startX + (index % columns) * (buttonWidth + gap),
+    y: startY + floor(index / columns) * 32,
+    w: buttonWidth,
+    h: 26,
+  }));
+}
+
+function drawEffectButtons() {
+  push();
+  noStroke();
+  textAlign(CENTER, CENTER);
+  textSize(11);
+  fill("#ffffff");
+  text(
+    `PREVIEW EFFECTS · AUTO: ${sequenceEffect.name.toUpperCase()}`,
+    LAYOUT_WIDTH / 2,
+    (LAYOUT_HEIGHT - height) / 2 + 22,
+  );
+  for (const button of getEffectButtons()) {
+    const selected = previewEffect === button.effect;
+    fill(selected ? "#f7f5f0" : "#444640");
+    rect(button.x, button.y, button.w, button.h, 6);
+    fill(selected ? "#252823" : "#ffffff");
+    text(
+      button.effect ? button.effect.name.toUpperCase() : "AUTO",
+      button.x + button.w / 2,
+      button.y + button.h / 2,
+    );
+  }
+  pop();
+}
+ */
