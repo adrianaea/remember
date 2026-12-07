@@ -1,9 +1,7 @@
-# MON Final Project: Re:Member
+# MON Final Project: How We Re•Member
 Adriana Abreu
 
-My project is about 
-
-
+My project is about how people reconstruct and interpret memories differently. Participants are presented with a collection of short video clips drawn from nostalgic home-video footage, represented as floating memory bubbles. They can pop and replace fragments, then arrange five selected clips into a sequence that reflects how they choose to remember the moments. Once the sequence is complete, the clips play back in the participant's chosen order, accompanied by music and visual effects that alter the footage's appearance. During playback, microphone input also influences the clarity of the sequence, creating a connection between the participant's presence and the way the memories are experienced. Through this process, the project considers memory as something fragmented and subjective rather than a fixed recording of the past. 
 
 
 
