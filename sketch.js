@@ -670,7 +670,7 @@ function drawComposer() {
   rect(42, 115, 876, 220, 14);
   textSize(12);
   fill("#77796f");
-  text("RECOLLECTION TABLE · ARRANGE YOUR MEMORIES", 60, 133);
+  text("RE · MEMBER", 60, 133);
 
   const slotY = 164;
 
@@ -1214,7 +1214,7 @@ function drawPlayback() {
     textAlign(CENTER, CENTER);
     textSize(16);
     text(
-      playbackError || "Sequence complete",
+      playbackError || "",
       LAYOUT_WIDTH / 2,
       LAYOUT_HEIGHT / 2,
     );
@@ -1415,10 +1415,10 @@ function drawVignette(x, y, w, h, strength) {
   drawingContext.translate(x + w / 2, y + h / 2);
   drawingContext.scale(w / 2, h / 2);
   const gradient = drawingContext.createRadialGradient(0, 0, 0, 0, 0, 1.42);
-  gradient.addColorStop(0, "rgba(0, 0, 0, 0)");
-  gradient.addColorStop(0.35, "rgba(0, 0, 0, 0)");
-  gradient.addColorStop(0.72, "rgba(0, 0, 0, 0.5)");
-  gradient.addColorStop(1, "rgba(0, 0, 0, 0.85)");
+  gradient.addColorStop(0, "rgba(0, 0, 0, 0.1)");
+  gradient.addColorStop(0.35, "rgba(0, 0, 0, 0.3)");
+  gradient.addColorStop(0.72, "rgba(0, 0, 0, 0.6)");
+  gradient.addColorStop(1, "rgba(0, 0, 0, 0.9)");
   drawingContext.fillStyle = gradient;
   drawingContext.fillRect(-1, -1, 2, 2);
   drawingContext.restore();
