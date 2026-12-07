@@ -1,20 +1,20 @@
 // ==========================================
 // CONFIGURATION
 // ==========================================
-const CLIP_COUNT = 10;
 const IMAGE_PLAYBACK_MS = 5000;
-const VIDEO_PLAYBACK_MS = 10000;
 const SEQUENCE_LENGTH = 5;
 const LAYOUT_WIDTH = 960;
 const LAYOUT_HEIGHT = 720;
 const MEMORY_EFFECTS = [
-  { name: "choppy", filter: "none" },
-  { name: "dull", filter: "saturate(35%) contrast(90%)" },
-  { name: "bright", filter: "brightness(135%)" },
-  { name: "saturated", filter: "saturate(180%)" },
-  { name: "dark", filter: "brightness(65%)" },
-  { name: "warm", filter: "sepia(40%) saturate(130%)" },
-  { name: "cool", filter: "sepia(35%) saturate(130%) hue-rotate(160deg)" },
+  { name: "choppy" },
+  { name: "dull", overlay: [128, 128, 128, 135] },
+  { name: "bright", overlay: [255, 255, 255, 95] },
+  { name: "saturated" },
+  { name: "dark", overlay: [0, 0, 0, 115] },
+  { name: "warm", overlay: [255, 125, 35, 80] },
+  { name: "cool", overlay: [35, 105, 255, 55] },
+  { name: "blur" },
+  { name: "vignette" },
 ];
 const CHOPPY_FRAME_MS = 250;
 
@@ -31,24 +31,46 @@ let popEffects = [];
 let slots = Array(SEQUENCE_LENGTH).fill(null);
 let dragging = null;
 let playbackSequence = null;
-let playbackStartedAt = 0;
+let playbackIndex = 0;
+let clipStartedAt = 0;
 let finished = false;
+let playbackError = null;
 let playbackTab = false;
 let activeVideo = null;
 let activeVideoId = null;
 let sequenceEffect = null;
+let previewEffect = null;
 let heldVideoFrame = null;
 let heldVideoFrameAt = 0;
+let saturatedFrame = null;
+let blurredFrame = null;
+let blurBuffer = null;
 
 // ==========================================
 // CLIP ASSET REGISTRY
 // ==========================================
-const clipAssets = Array.from({ length: CLIP_COUNT }, (_, i) => ({
+const videoPaths = [
+  "assets/1980_5drive.mp4",
+  "assets/1980_5hide.mp4",
+  "assets/1980_5kitty.mp4",
+  "assets/1981_1bday.mp4",
+  "assets/1981_1farm.mp4",
+  "assets/1981_3feeding.mp4",
+  "assets/1981_3fire.mp4",
+  "assets/1981_3geese.mp4",
+  "assets/1981_7car.mp4",
+  "assets/1981_7sled.mp4",
+  "assets/1983_cats.mp4",
+  "assets/1983_leaves.mp4",
+  "assets/1983_trees.mp4",
+];
+const CLIP_COUNT = videoPaths.length;
+const clipAssets = videoPaths.map((videoPath, i) => ({
   id: i,
   name: `Clip ${String(i).padStart(2, "0")}`,
   // Image fallback for clips that do not yet have a video.
   path: `assets/thumbs/img${i}.jpg`,
-  videoPath: "assets/placeholder.mp4",
+  videoPath,
   image: null,
 }));
 
@@ -77,7 +99,7 @@ function setup() {
       .slice(0, SEQUENCE_LENGTH);
     sequenceEffect = getSequenceEffect(playbackSequence);
     loadPlaybackImages();
-    playbackStartedAt = millis();
+    clipStartedAt = millis();
     // Playback needs continuous drawing
     loop();
   }
@@ -86,11 +108,11 @@ function setup() {
   // COMPOSER MODE
   // ------------------------------------------
   else {
-    loadClipAssets();
-    // Randomly select 5 unique clips from the 10
+    // Randomly select 5 unique clips from the available videos.
     const shuffledIds = shuffle(Array.from({ length: CLIP_COUNT }, (_, i) => i));
     chosen = shuffledIds.slice(0, SEQUENCE_LENGTH);
     replacementQueue = shuffledIds.slice(SEQUENCE_LENGTH);
+    loadClipAssets(chosen);
     bubbleY = chosen.map((_, i) => -80 - i * 88);
     bubbleVelocity = chosen.map(() => 0);
     // The composer does NOT need to redraw constantly.
@@ -102,9 +124,11 @@ function setup() {
 // ==========================================
 // LOAD CLIP ASSETS
 // ==========================================
-function loadClipAssets() {
+function loadClipAssets(ids) {
   const videoAssets = new Map();
-  for (const asset of clipAssets) {
+  for (const id of ids) {
+    const asset = clipAssets[id];
+    if (asset.image) continue;
     if (asset.videoPath) {
       if (!videoAssets.has(asset.videoPath)) videoAssets.set(asset.videoPath, []);
       videoAssets.get(asset.videoPath).push(asset);
@@ -403,6 +427,7 @@ function popMemory(index) {
   });
   popEffects.push({ x: cx, y: cy, frame: 0, bits });
   chosen[index] = replacementQueue.shift();
+  loadClipAssets([chosen[index]]);
   bubbleY[index] = -70;
   bubbleVelocity[index] = 0;
   poppedCount++;
@@ -430,7 +455,21 @@ function drawingDashLine(x1, y1, x2, y2) {
 }
 
 function mousePressed() {
-  if (playbackTab) return;
+  if (playbackTab) {
+    const pointerX = mouseX - (width - LAYOUT_WIDTH) / 2;
+    const pointerY = mouseY - (height - LAYOUT_HEIGHT) / 2;
+    for (const button of getEffectButtons()) {
+      if (
+        pointerX >= button.x && pointerX <= button.x + button.w &&
+        pointerY >= button.y && pointerY <= button.y + button.h
+      ) {
+        previewEffect = button.effect;
+        heldVideoFrame = null;
+        break;
+      }
+    }
+    return;
+  }
   loop();
 
   const pointerX = mouseX - (width - LAYOUT_WIDTH) / 2;
@@ -576,61 +615,117 @@ function getSequenceEffect(sequence) {
   return MEMORY_EFFECTS[effectIndex];
 }
 
-function drawPlayback() {
-  const elapsed = max(0, millis() - playbackStartedAt);
-  const durations = playbackSequence.map((id) =>
-    clipAssets[id]?.videoPath ? VIDEO_PLAYBACK_MS : IMAGE_PLAYBACK_MS,
+function getEffectButtons() {
+  const gap = 8;
+  const columns = 5;
+  const buttonWidth = max(0, min(100, (width - 48 - gap * (columns - 1)) / columns));
+  const startX = (LAYOUT_WIDTH - (buttonWidth * columns + gap * (columns - 1))) / 2;
+  const startY = (LAYOUT_HEIGHT - height) / 2 + 40;
+  return [null, ...MEMORY_EFFECTS].map((effect, index) => ({
+    effect,
+    x: startX + (index % columns) * (buttonWidth + gap),
+    y: startY + floor(index / columns) * 32,
+    w: buttonWidth,
+    h: 26,
+  }));
+}
+
+function drawEffectButtons() {
+  push();
+  noStroke();
+  textAlign(CENTER, CENTER);
+  textSize(11);
+  fill("#ffffff");
+  text(
+    `PREVIEW EFFECTS · AUTO: ${sequenceEffect.name.toUpperCase()}`,
+    LAYOUT_WIDTH / 2,
+    (LAYOUT_HEIGHT - height) / 2 + 22,
   );
-  const totalDuration = durations.reduce((sum, duration) => sum + duration, 0);
-  let index = 0;
-  let clipStart = 0;
-  while (index < durations.length - 1 && elapsed >= clipStart + durations[index]) {
-    clipStart += durations[index];
-    index++;
+  for (const button of getEffectButtons()) {
+    const selected = previewEffect === button.effect;
+    fill(selected ? "#f7f5f0" : "#444640");
+    rect(button.x, button.y, button.w, button.h, 6);
+    fill(selected ? "#252823" : "#ffffff");
+    text(button.effect ? button.effect.name.toUpperCase() : "AUTO",
+      button.x + button.w / 2, button.y + button.h / 2);
+  }
+  pop();
+}
+
+function drawPlayback() {
+  if (!finished && playbackIndex < playbackSequence.length) {
+    const id = playbackSequence[playbackIndex];
+    const asset = clipAssets[id];
+    const videoEnded = asset.videoPath && activeVideoId === id && activeVideo?.elt.ended;
+    const imageEnded = !asset.videoPath && millis() - clipStartedAt >= IMAGE_PLAYBACK_MS;
+    if (videoEnded || imageEnded) {
+      stopPlaybackVideo();
+      playbackIndex++;
+      clipStartedAt = millis();
+    }
   }
 
-  if (index >= playbackSequence.length) {
-    finished = true;
-    stopPlaybackVideo();
-  }
-
+  finished = playbackIndex >= playbackSequence.length;
   if (!finished) {
-    const id = playbackSequence[index];
+    const id = playbackSequence[playbackIndex];
     const asset = clipAssets[id];
     const margin = min(96, width / 4);
     const clipWidth = max(0, min(width - margin * 2, (height * 700) / 380));
     const clipHeight = (clipWidth * 380) / 700;
     const x = (LAYOUT_WIDTH - clipWidth) / 2;
     const y = (LAYOUT_HEIGHT - clipHeight) / 2;
-    drawingContext.save();
-    drawingContext.filter = sequenceEffect.filter;
+    const effect = previewEffect || sequenceEffect;
     if (asset?.videoPath) {
       drawPlaybackVideo(id, asset.videoPath, x, y, clipWidth, clipHeight);
     } else {
       stopPlaybackVideo();
-      drawClip(id, x, y, clipWidth, clipHeight);
+      if (effect.name === "saturated" && asset?.image) {
+        drawSaturatedFrame(asset.image.canvas, asset.image.width, asset.image.height, x, y, clipWidth, clipHeight);
+      } else if (effect.name === "blur" && asset?.image) {
+        drawBlurredFrame(asset.image.canvas, asset.image.width, asset.image.height, x, y, clipWidth, clipHeight);
+      } else {
+        drawClip(id, x, y, clipWidth, clipHeight);
+      }
     }
-    drawingContext.restore();
+    if (effect.overlay) {
+      push();
+      noStroke();
+      fill(...effect.overlay);
+      rect(x, y, clipWidth, clipHeight);
+      pop();
+    }
+    if (effect.name === "vignette") drawVignette(x, y, clipWidth, clipHeight);
   }
 
-  if (totalDuration === 0) return;
-
-  const progress = min(elapsed, totalDuration) / totalDuration;
+  if (playbackSequence.length === 0) return;
+  let clipProgress = 0;
+  if (!finished) {
+    const asset = clipAssets[playbackSequence[playbackIndex]];
+    if (asset.videoPath && activeVideo && Number.isFinite(activeVideo.elt.duration) && activeVideo.elt.duration > 0) {
+      clipProgress = min(1, activeVideo.elt.currentTime / activeVideo.elt.duration);
+    } else if (!asset.videoPath) {
+      clipProgress = min(1, max(0, millis() - clipStartedAt) / IMAGE_PLAYBACK_MS);
+    }
+  }
+  const progress = finished ? 1 : (playbackIndex + clipProgress) / playbackSequence.length;
   const barWidth = max(0, min(700, width - 48));
   const barX = (LAYOUT_WIDTH - barWidth) / 2;
   const barY = (LAYOUT_HEIGHT + height) / 2 - 30;
-  const formatTime = (ms) => {
-    const seconds = floor(ms / 1000);
-    return `${floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-  };
 
   push();
+  if (finished || playbackError) {
+    fill("#ffffff");
+    textAlign(CENTER, CENTER);
+    textSize(16);
+    text(playbackError || "Sequence complete", LAYOUT_WIDTH / 2, LAYOUT_HEIGHT / 2);
+  }
   noStroke();
   fill("#77796f");
   rect(barX, barY, barWidth, 6, 3);
   fill("#ffffff");
   if (progress > 0) rect(barX, barY, barWidth * progress, 6, 3);
   pop();
+  drawEffectButtons();
 }
 
 function drawPlaybackVideo(id, path, x, y, w, h) {
@@ -638,13 +733,23 @@ function drawPlaybackVideo(id, path, x, y, w, h) {
     stopPlaybackVideo();
     activeVideoId = id;
     activeVideo = createVideo(path);
-    activeVideo.hide();
-    activeVideo.elt.muted = true;
-    activeVideo.elt.playsInline = true;
-    activeVideo.elt.play().catch((error) => console.warn("Video playback could not start:", error));
+    const video = activeVideo;
+    video.hide();
+    video.elt.muted = true;
+    video.elt.playsInline = true;
+    video.elt.addEventListener("error", () => {
+      if (activeVideo !== video) return;
+      playbackError = "Could not load this video. Please check the file and reload.";
+      console.warn(`Could not load video: ${path}`, video.elt.error);
+    }, { once: true });
+    video.elt.play().catch((error) => {
+      if (activeVideo !== video) return;
+      playbackError = "Could not start video playback. Please reload and try again.";
+      console.warn("Video playback could not start:", error);
+    });
   }
   if (activeVideo?.elt?.readyState >= 2) {
-    if (sequenceEffect.name === "choppy") {
+    if ((previewEffect || sequenceEffect).name === "choppy") {
       const now = millis();
       if (!heldVideoFrame) {
         heldVideoFrame = createImage(activeVideo.elt.videoWidth, activeVideo.elt.videoHeight);
@@ -655,6 +760,10 @@ function drawPlaybackVideo(id, path, x, y, w, h) {
         heldVideoFrameAt = now;
       }
       image(heldVideoFrame, x, y, w, h);
+    } else if ((previewEffect || sequenceEffect).name === "saturated") {
+      drawSaturatedFrame(activeVideo.elt, activeVideo.elt.videoWidth, activeVideo.elt.videoHeight, x, y, w, h);
+    } else if ((previewEffect || sequenceEffect).name === "blur") {
+      drawBlurredFrame(activeVideo.elt, activeVideo.elt.videoWidth, activeVideo.elt.videoHeight, x, y, w, h);
     } else {
       image(activeVideo, x, y, w, h);
     }
@@ -664,6 +773,103 @@ function drawPlaybackVideo(id, path, x, y, w, h) {
     fill("#252823");
     rect(x, y, w, h, 6);
   }
+}
+
+function drawSaturatedFrame(source, sourceWidth, sourceHeight, x, y, w, h) {
+  const frameWidth = min(640, sourceWidth);
+  const frameHeight = max(1, round(frameWidth * sourceHeight / sourceWidth));
+  if (!saturatedFrame || saturatedFrame.width !== frameWidth || saturatedFrame.height !== frameHeight) {
+    saturatedFrame = createImage(frameWidth, frameHeight);
+  }
+  const context = saturatedFrame.drawingContext;
+  context.drawImage(source, 0, 0, frameWidth, frameHeight);
+  const pixels = context.getImageData(0, 0, frameWidth, frameHeight);
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    const red = pixels.data[i];
+    const green = pixels.data[i + 1];
+    const blue = pixels.data[i + 2];
+    const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    pixels.data[i] = luminance + (red - luminance) * 2;
+    pixels.data[i + 1] = luminance + (green - luminance) * 2;
+    pixels.data[i + 2] = luminance + (blue - luminance) * 2;
+  }
+  context.putImageData(pixels, 0, 0);
+  image(saturatedFrame, x, y, w, h);
+}
+
+function drawBlurredFrame(source, sourceWidth, sourceHeight, x, y, w, h) {
+  const frameWidth = min(320, sourceWidth);
+  const frameHeight = max(1, round(frameWidth * sourceHeight / sourceWidth));
+  if (!blurredFrame || blurredFrame.width !== frameWidth || blurredFrame.height !== frameHeight) {
+    blurredFrame = createImage(frameWidth, frameHeight);
+    blurBuffer = new Uint8ClampedArray(frameWidth * frameHeight * 4);
+  }
+  const context = blurredFrame.drawingContext;
+  context.drawImage(source, 0, 0, frameWidth, frameHeight);
+  context.save();
+  if ("filter" in context) context.filter = "blur(4px)";
+  if (context.filter === "blur(4px)") {
+    context.drawImage(source, 0, 0, frameWidth, frameHeight);
+  } else {
+    const pixels = context.getImageData(0, 0, frameWidth, frameHeight);
+    blurPixels(pixels.data, blurBuffer, frameWidth, frameHeight, 4);
+    context.putImageData(pixels, 0, 0);
+  }
+  context.restore();
+  drawingContext.save();
+  drawingContext.imageSmoothingEnabled = true;
+  image(blurredFrame, x, y, w, h);
+  drawingContext.restore();
+}
+
+function blurPixels(pixels, buffer, frameWidth, frameHeight, radius) {
+  const diameter = radius * 2 + 1;
+  for (let channel = 0; channel < 4; channel++) {
+    for (let y = 0; y < frameHeight; y++) {
+      const row = y * frameWidth;
+      let sum = 0;
+      for (let offset = -radius; offset <= radius; offset++) {
+        const x = offset < 0 ? 0 : offset >= frameWidth ? frameWidth - 1 : offset;
+        sum += pixels[(row + x) * 4 + channel];
+      }
+      for (let x = 0; x < frameWidth; x++) {
+        buffer[(row + x) * 4 + channel] = sum / diameter;
+        const leaving = x > radius ? x - radius : 0;
+        const entering = x + radius + 1 < frameWidth ? x + radius + 1 : frameWidth - 1;
+        sum += pixels[(row + entering) * 4 + channel] - pixels[(row + leaving) * 4 + channel];
+      }
+    }
+
+    for (let x = 0; x < frameWidth; x++) {
+      let sum = 0;
+      for (let offset = -radius; offset <= radius; offset++) {
+        const y = offset < 0 ? 0 : offset >= frameHeight ? frameHeight - 1 : offset;
+        sum += buffer[(y * frameWidth + x) * 4 + channel];
+      }
+      for (let y = 0; y < frameHeight; y++) {
+        pixels[(y * frameWidth + x) * 4 + channel] = sum / diameter;
+        const leaving = y > radius ? y - radius : 0;
+        const entering = y + radius + 1 < frameHeight ? y + radius + 1 : frameHeight - 1;
+        sum += buffer[(entering * frameWidth + x) * 4 + channel] -
+          buffer[(leaving * frameWidth + x) * 4 + channel];
+      }
+    }
+  }
+}
+
+function drawVignette(x, y, w, h) {
+  if (w <= 0 || h <= 0) return;
+  drawingContext.save();
+  drawingContext.translate(x + w / 2, y + h / 2);
+  drawingContext.scale(w / 2, h / 2);
+  const gradient = drawingContext.createRadialGradient(0, 0, 0, 0, 0, 1.42);
+  gradient.addColorStop(0, "rgba(0, 0, 0, 0)");
+  gradient.addColorStop(0.35, "rgba(0, 0, 0, 0)");
+  gradient.addColorStop(0.72, "rgba(0, 0, 0, 0.5)");
+  gradient.addColorStop(1, "rgba(0, 0, 0, 0.85)");
+  drawingContext.fillStyle = gradient;
+  drawingContext.fillRect(-1, -1, 2, 2);
+  drawingContext.restore();
 }
 
 function stopPlaybackVideo() {
