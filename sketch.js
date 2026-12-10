@@ -9,6 +9,7 @@ const SLOT_START_X = 60;
 const SLOT_WIDTH = 158;
 const SLOT_GAP = 12;
 const SLOT_HIT_Y = 194;
+const BUBBLE_RADIUS = 80;
 const BUBBLE_HIT_RADIUS = 58;
 const PIN_X = 480;
 const PIN_Y = 600;
@@ -46,9 +47,13 @@ const CLIP_PLACEHOLDER_COLORS = [
 // ==========================================
 let chosen = [];
 let replacementQueue = [];
-let poppedCount = 0;
 let bubbleY = [];
 let bubbleVelocity = [];
+let bubbleX = [];
+let bubbleVelocityX = [];
+let bubbleFloatTime = [];
+let bubbleWanderX = [];
+let bubbleWanderY = [];
 let popEffects = [];
 let slots = Array(SEQUENCE_LENGTH).fill(null);
 let dragging = null;
@@ -154,11 +159,15 @@ function resetComposer() {
   slots = Array(SEQUENCE_LENGTH).fill(null);
   dragging = null;
   pinDragging = false;
-  poppedCount = 0;
   popEffects = [];
   loadClipAssets(chosen);
-  bubbleY = chosen.map((_, i) => -80 - i * 88);
+  bubbleY = chosen.map((_, i) => random(100, 400));
   bubbleVelocity = chosen.map(() => 0);
+  bubbleX = chosen.map(() => random(80, 850));
+  bubbleVelocityX = chosen.map(() => 0);
+  bubbleFloatTime = chosen.map(() => random(TWO_PI));
+  bubbleWanderX = chosen.map(() => random(-1, 1));
+  bubbleWanderY = chosen.map(() => random(-1, 1));
   loop();
 }
 
@@ -703,21 +712,14 @@ function drawComposer() {
     }
   }
 
-  textAlign(LEFT, TOP);
-  fill("#77796f");
-  textSize(12);
-  text("MEMORY BUBBLES", 42, 360);
-  textAlign(RIGHT, TOP);
-  text(`${2 - poppedCount} POP${poppedCount === 1 ? "" : "S"} LEFT`, 918, 360);
-
   for (let i = 0; i < chosen.length; i++) {
     const id = chosen[i];
-    const cx = 126 + i * 174;
+    const cx = bubbleX[i] ?? (126 + i * 174);
     const cy = bubbleY[i] ?? 474;
     const used = slots.includes(id) || (dragging && dragging.id === id);
 
     if (used) continue;
-    drawMemoryBubble(id, cx, cy, 80);
+    drawMemoryBubble(id, cx, cy, BUBBLE_RADIUS);
   }
 
   drawPopPin();
@@ -760,14 +762,14 @@ function drawPopPin() {
   const y = pinDragging ? mouseY - (height - LAYOUT_HEIGHT) / 2 : PIN_Y;
   push();
   noStroke();
-  fill(poppedCount < 2 ? "#252823" : "#d4d2cb");
+  fill("#252823");
   ellipse(x, y, PIN_RADIUS * 2);
   textAlign(CENTER, CENTER);
   textSize(25);
   text("📌", x, y);
   fill("#77796f");
   textSize(11);
-  text(poppedCount < 2 ? "DRAG PIN TO POP" : "NO POPS LEFT", PIN_X, PIN_Y + 38);
+  text("DRAG PIN TO POP", PIN_X, PIN_Y + 38);
   pop();
 }
 
@@ -776,16 +778,38 @@ function animateMemoryBubbles() {
   for (let i = 0; i < chosen.length; i++) {
     if (slots.includes(chosen[i]) || (dragging && dragging.id === chosen[i]))
       continue;
-    if (bubbleY[i] < 474 || bubbleVelocity[i] !== 0) {
-      bubbleVelocity[i] += 0.48;
-      bubbleY[i] += bubbleVelocity[i];
-      if (bubbleY[i] >= 474) {
-        bubbleY[i] = 474;
-        bubbleVelocity[i] *= -0.38;
-        if (abs(bubbleVelocity[i]) < 1.1) bubbleVelocity[i] = 0;
-      }
-      moving ||= bubbleY[i] < 474 || bubbleVelocity[i] !== 0;
+    
+    // Update wander direction randomly
+    bubbleWanderX[i] += random(-0.1, 0.1);
+    bubbleWanderY[i] += random(-0.1, 0.1);
+    
+    // Constrain wander speed
+    bubbleWanderX[i] = constrain(bubbleWanderX[i], -2, 2);
+    bubbleWanderY[i] = constrain(bubbleWanderY[i], -2, 2);
+    
+    // Update position with wandering
+    bubbleX[i] += bubbleWanderX[i];
+    bubbleY[i] += bubbleWanderY[i];
+    
+    // Keep bubbles within bounds with gentle bounce-back
+    if (bubbleX[i] < 20) {
+      bubbleX[i] = 20;
+      bubbleWanderX[i] = abs(bubbleWanderX[i]);
     }
+    if (bubbleX[i] > 900) {
+      bubbleX[i] = 900;
+      bubbleWanderX[i] = -abs(bubbleWanderX[i]);
+    }
+    if (bubbleY[i] < 50) {
+      bubbleY[i] = 50;
+      bubbleWanderY[i] = abs(bubbleWanderY[i]);
+    }
+    if (bubbleY[i] > 500) {
+      bubbleY[i] = 500;
+      bubbleWanderY[i] = -abs(bubbleWanderY[i]);
+    }
+    
+    moving = true;
   }
   return moving;
 }
@@ -862,10 +886,10 @@ function drawMemoryBubble(id, cx, cy, radius) {
 // POP AND REPLACE MEMORY
 // ==========================================
 function popMemory(index) {
-  if (poppedCount >= 2 || index < 0 || index >= chosen.length) return;
+  if (index < 0 || index >= chosen.length) return;
   const oldId = chosen[index];
   if (slots.includes(oldId) || replacementQueue.length === 0) return;
-  const cx = 126 + index * 174;
+  const cx = bubbleX[index] ?? (126 + index * 174);
   const cy = bubbleY[index] ?? 474;
   const bits = Array.from({ length: 14 }, () => {
     const angle = random(TWO_PI);
@@ -880,10 +904,10 @@ function popMemory(index) {
   });
   popEffects.push({ x: cx, y: cy, frame: 0, bits });
   chosen[index] = replacementQueue.shift();
+  replacementQueue.push(oldId);
   loadClipAssets([chosen[index]]);
   bubbleY[index] = -70;
   bubbleVelocity[index] = 0;
-  poppedCount++;
   loop();
 }
 
@@ -914,10 +938,10 @@ function slotX(index) {
   return SLOT_START_X + index * (SLOT_WIDTH + SLOT_GAP);
 }
 
-function isInsideBubble(pointerX, pointerY, cx, cy) {
+function isInsideBubble(pointerX, pointerY, cx, cy, radius = BUBBLE_HIT_RADIUS) {
   const dx = pointerX - cx;
   const dy = pointerY - cy;
-  return dx * dx + dy * dy <= BUBBLE_HIT_RADIUS * BUBBLE_HIT_RADIUS;
+  return dx * dx + dy * dy <= radius * radius;
 }
 
 // ==========================================
@@ -937,6 +961,27 @@ function mousePressed() {
 
   const pointerX = mouseX - (width - LAYOUT_WIDTH) / 2;
   const pointerY = mouseY - (height - LAYOUT_HEIGHT) / 2;
+  const pinDx = pointerX - PIN_X;
+  const pinDy = pointerY - PIN_Y;
+  if (pinDx * pinDx + pinDy * pinDy <= PIN_RADIUS * PIN_RADIUS) {
+    pinDragging = true;
+    return;
+  }
+
+  for (let i = chosen.length - 1; i >= 0; i--) {
+    const id = chosen[i];
+    const cx = bubbleX[i] ?? (126 + i * 174);
+    const cy = bubbleY[i] ?? 474;
+    if (!slots.includes(id) && isInsideBubble(pointerX, pointerY, cx, cy, BUBBLE_RADIUS)) {
+      dragging = {
+        id: id,
+        source: "tray",
+        index: i,
+      };
+      return;
+    }
+  }
+
   for (let i = 0; i < SEQUENCE_LENGTH; i++) {
     const x = slotX(i);
     if (
@@ -952,27 +997,6 @@ function mousePressed() {
         index: i,
       };
       slots[i] = null;
-      return;
-    }
-  }
-
-  const pinDx = pointerX - PIN_X;
-  const pinDy = pointerY - PIN_Y;
-  if (poppedCount < 2 && pinDx * pinDx + pinDy * pinDy <= PIN_RADIUS * PIN_RADIUS) {
-    pinDragging = true;
-    return;
-  }
-
-  for (let i = 0; i < chosen.length; i++) {
-    const id = chosen[i];
-    const cx = 126 + i * 174;
-    const cy = bubbleY[i] ?? 474;
-    if (!slots.includes(id) && cy >= 473 && isInsideBubble(pointerX, pointerY, cx, cy)) {
-      dragging = {
-        id: id,
-        source: "tray",
-        index: i,
-      };
       return;
     }
   }
@@ -1020,14 +1044,14 @@ function keyPressed() {
 }
 
 function doubleClicked() {
-  if (playbackTab || poppedCount >= 2) return false;
+  if (playbackTab) return false;
   const pointerX = mouseX - (width - LAYOUT_WIDTH) / 2;
   const pointerY = mouseY - (height - LAYOUT_HEIGHT) / 2;
   for (let i = 0; i < chosen.length; i++) {
     const id = chosen[i];
-    const cx = 126 + i * 174;
+    const cx = bubbleX[i] ?? (126 + i * 174);
     const cy = bubbleY[i] ?? 474;
-    if (!slots.includes(id) && cy >= 473 && isInsideBubble(pointerX, pointerY, cx, cy)) {
+    if (!slots.includes(id) && isInsideBubble(pointerX, pointerY, cx, cy)) {
       dragging = null;
       popMemory(i);
       return false;
@@ -1043,9 +1067,9 @@ function mouseReleased() {
     const pointerX = mouseX - (width - LAYOUT_WIDTH) / 2;
     const pointerY = mouseY - (height - LAYOUT_HEIGHT) / 2;
     for (let i = 0; i < chosen.length; i++) {
-      const cx = 126 + i * 174;
+      const cx = bubbleX[i] ?? (126 + i * 174);
       const cy = bubbleY[i] ?? 474;
-      if (!slots.includes(chosen[i]) && bubbleY[i] >= 473 && isInsideBubble(pointerX, pointerY, cx, cy)) {
+      if (!slots.includes(chosen[i]) && isInsideBubble(pointerX, pointerY, cx, cy)) {
         popMemory(i);
         break;
       }
